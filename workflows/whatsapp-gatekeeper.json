@@ -1,0 +1,877 @@
+{
+ "name": "WhatsApp-Gatekeeper",
+ "nodes": [
+  {
+   "name": "WhatsApp-Eingang",
+   "type": "n8n-nodes-base.webhook",
+   "typeVersion": 2.1,
+   "position": [
+    0,
+    0
+   ],
+   "parameters": {
+    "httpMethod": "POST",
+    "path": "whatsapp-eingang",
+    "responseMode": "responseNode",
+    "requireExecuteAccess": false,
+    "options": {}
+   }
+  },
+  {
+   "name": "Gatekeeper-Konfiguration",
+   "type": "n8n-nodes-base.set",
+   "typeVersion": 3.4,
+   "position": [
+    200,
+    0
+   ],
+   "parameters": {
+    "assignments": {
+     "assignments": [
+      {
+       "id": "4e893ff4-93e7-4564-a888-fda3d5d1ee32",
+       "name": "demoModus",
+       "value": true,
+       "type": "boolean"
+      },
+      {
+       "id": "7fb4b303-329f-4744-8147-afd35188652d",
+       "name": "erstkontaktErlaubt",
+       "value": false,
+       "type": "boolean"
+      },
+      {
+       "id": "589502fd-80e4-40a5-a534-76c481811977",
+       "name": "eigeneNummer",
+       "value": "XXXX",
+       "type": "string"
+      },
+      {
+       "id": "2398d878-61a5-4e24-a864-e71ee12aa462",
+       "name": "schluesselwoerter",
+       "value": "demo|klinik|diş|dis |implant|zahn|dental|randevu|termin|appointment|crown|kron|veneer|bleaching|зуб|стоматолог",
+       "type": "string"
+      },
+      {
+       "id": "ef947876-d62b-42c9-9477-a423aa452b48",
+       "name": "codewort",
+       "value": "business.tr",
+       "type": "string"
+      },
+      {
+       "id": "c7f814aa-57fa-4100-9d13-2d33a19e370a",
+       "name": "demoBegruessung",
+       "value": "✅ Demo aktif – Eurasia Code\n\nMerhaba! 👋 Ben kliniğin 7/24 dijital hasta koordinatörüyüm. Bana Türkçe, Deutsch, English veya Русский yazabilirsiniz – size kendi dilinizde yanıt veririm.\n\nÖrnek / Beispiel: „Hallo, ich bin im Hotel in Side und interessiere mich für Implantate.“\n\nDemoyu bitirmek için / Demo beenden: business.tr stop",
+       "type": "string"
+      }
+     ]
+    },
+    "options": {}
+   }
+  },
+  {
+   "name": "Nachricht normalisieren",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    400,
+    0
+   ],
+   "parameters": {
+    "jsCode": "// Nimmt eingehende WhatsApp-Nachrichten an und bringt sie in ein einheitliches Format.\n// Unterstützt: (1) offizielles Format der WhatsApp Cloud API (Meta), (2) einfaches Testformat { from, chatId, text }.\nconst body = $('WhatsApp-Eingang').first().json.body || {};\nconst out = [];\nfor (const e of (body.entry || [])) for (const c of (e.changes || [])) {\n  const v = c.value || {};\n  for (const msg of (v.messages || [])) {\n    const istText = msg.type === 'text';\n    const MEDIEN = ['image', 'document', 'video'];\n    const istMedien = MEDIEN.includes(msg.type);\n    const caption = istMedien ? ((msg[msg.type] && msg[msg.type].caption) || '') : '';\n    const text = istText ? ((msg.text && msg.text.body) || '') : (istMedien ? ('[MEDIEN:' + msg.type + '] ' + caption).trim() : '');\n    out.push({ from: msg.from, chatId: msg.from, isGroup: false, text, ignorieren: !(istText || istMedien), grund: (istText || istMedien) ? '' : 'kein_text (' + msg.type + ')', quelle: 'cloud_api' });\n  }\n}\nif (!out.length && (body.from || body.chatId)) {\n  out.push({ from: body.from || String(body.chatId).split('@')[0], chatId: body.chatId || '', isGroup: !!body.isGroup, text: body.text || '', quelle: 'test' });\n}\nif (!out.length) out.push({ ignorieren: true, grund: 'kein_nachrichtenformat (z. B. Status-Update)', quelle: 'unbekannt' });\nreturn out.map(json => ({ json }));\n"
+   }
+  },
+  {
+   "name": "Privat-Blockliste laden",
+   "type": "n8n-nodes-base.dataTable",
+   "typeVersion": 1,
+   "position": [
+    600,
+    0
+   ],
+   "parameters": {
+    "resource": "row",
+    "operation": "get",
+    "dataTableId": {
+     "__rl": true,
+     "value": "DEINE_ID",
+     "mode": "list",
+     "cachedResultName": "privat_blockliste"
+    },
+    "returnAll": true,
+    "filters": {},
+    "options": {}
+   },
+   "alwaysOutputData": true,
+   "executeOnce": true
+  },
+  {
+   "name": "Kontakte laden",
+   "type": "n8n-nodes-base.dataTable",
+   "typeVersion": 1,
+   "position": [
+    800,
+    0
+   ],
+   "parameters": {
+    "resource": "row",
+    "operation": "get",
+    "dataTableId": {
+     "__rl": true,
+     "value": "DEINE_ID",
+     "mode": "list",
+     "cachedResultName": "wa_kontakte"
+    },
+    "returnAll": true,
+    "filters": {},
+    "options": {}
+   },
+   "alwaysOutputData": true,
+   "executeOnce": true
+  },
+  {
+   "name": "Gatekeeper",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1000,
+    0
+   ],
+   "parameters": {
+    "jsCode": "// ============================================================================\n// GATEKEEPER – entscheidet VOR dem lokalen LLM, ob überhaupt geantwortet wird.\n// Reihenfolge: Gruppenchat → Status → Privat-Blockliste (absolut) → Codewort \"business.tr\" → eigene Nummer →\n// Demo-Modus (bekannter Demo-Kontakt / Schlüsselwort / optional Erstkontakt).\n// Codewort: \"business.tr <Nachricht>\" startet die Demo für diese Nummer (auch von der eigenen Nummer),\n//           \"business.tr\" allein schickt die Begrüßung, \"business.tr stop\" beendet die Demo.\n// Private Kontakte auf der Blockliste bekommen NIE eine KI-Antwort – auch nicht mit Codewort.\n//\n// WICHTIG für den Dauerbetrieb: Für den vollautomatischen Kunden-Live-Betrieb (WhatsApp Cloud API) immer eine\n// eigene, dedizierte Geschäftsnummer verwenden (eigene SIM/eSIM oder die Nummer der Klinik). Die bestehende\n// Nummer auf dem eigenen Gerät bleibt für manuelle Demos und die private Nutzung.\n// ============================================================================\nconst cfg = $('Gatekeeper-Konfiguration').first().json;\nconst norm = s => String(s || '').split('@')[0].replace(/\\D/g, '').replace(/^0(?=5\\d{9}$)/, '90');\nconst privat = new Set($('Privat-Blockliste laden').all().map(i => norm(i.json.nummer)).filter(Boolean));\nconst bekannt = new Set($('Kontakte laden').all().map(i => norm(i.json.nummer)).filter(Boolean));\nconst eigene = norm(cfg.eigeneNummer);\nlet kw; try { kw = new RegExp(cfg.schluesselwoerter, 'i'); } catch (e) { kw = /demo/i; }\n// Codewort tolerant erkennen: \"business.tr\", \"businessTR\", \"business tr\", \"Business-TR\" ...\nconst cw = String(cfg.codewort || 'business.tr').toLowerCase().replace(/[^a-z0-9]/g, '');\nconst cwRe = new RegExp('^\\\\s*' + cw.split('').join('[\\\\s._-]*') + '(?![a-z0-9])[\\\\s:,.!-]*', 'i');\nreturn $('Nachricht normalisieren').all().map(({ json: m }) => {\n  const nummer = norm(m.from || m.chatId);\n  const chat = String(m.chatId || '');\n  const text = String(m.text || '');\n  const hatCode = cwRe.test(text);\n  const rest = hatCode ? text.replace(cwRe, '').trim() : text.trim();\n  let aktion = 'ignorieren', grund = '', chatInput = rest, festeAntwort = '';\n  if (m.ignorieren) grund = m.grund || 'keine_textnachricht';\n  else if (m.isGroup || /@g\\.us$/i.test(chat)) grund = 'gruppenchat_blockiert';\n  else if (/status@broadcast|@broadcast$/i.test(chat)) grund = 'status_broadcast';\n  else if (!nummer) grund = 'keine_nummer';\n  else if (privat.has(nummer)) grund = 'privat_blockliste';\n  else if (hatCode && /^(stop|stopp|ende|beenden|bitir|bitti|exit|end)\\b/i.test(rest)) { aktion = 'demo_beenden'; grund = 'codewort_stop'; }\n  else if (hatCode && !rest) { aktion = 'antworten'; grund = 'codewort_start'; festeAntwort = String(cfg.demoBegruessung || ''); }\n  else if (hatCode) { aktion = 'antworten'; grund = 'codewort_nachricht'; }\n  else if (eigene && nummer === eigene && !bekannt.has(nummer)) grund = 'eigene_nummer_ohne_codewort';\n  else if (!cfg.demoModus) { aktion = 'antworten'; grund = 'live_modus'; }\n  else if (bekannt.has(nummer)) { aktion = 'antworten'; grund = 'bekannter_demo_kontakt'; }\n  else if (kw.test(text)) { aktion = 'antworten'; grund = 'schluesselwort'; }\n  else if (cfg.erstkontaktErlaubt) { aktion = 'antworten'; grund = 'erstkontakt'; }\n  else grund = 'kein_schluesselwort';\n  const erlaubt = aktion === 'antworten';\n  return { json: { erlaubt, aktion, grund, nummer, neu: erlaubt && !bekannt.has(nummer), chatInput, festeAntwort, sessionId: 'wa-' + nummer, quelle: m.quelle || '' } };\n});\n"
+   }
+  },
+  {
+   "name": "Antworten?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2,
+   "position": [
+    1200,
+    0
+   ],
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "loose"
+     },
+     "conditions": [
+      {
+       "id": "7c091d7d-246b-4f17-a5d5-75ddeb794bed",
+       "leftValue": "={{ $json.erlaubt }}",
+       "rightValue": "",
+       "operator": {
+        "type": "boolean",
+        "operation": "true",
+        "singleValue": true
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "options": {}
+   }
+  },
+  {
+   "name": "Neuer Kontakt?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2,
+   "position": [
+    1400,
+    -100
+   ],
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "loose"
+     },
+     "conditions": [
+      {
+       "id": "6b3a16d5-0cfd-4156-8ae1-a93f3107a381",
+       "leftValue": "={{ $json.neu }}",
+       "rightValue": "",
+       "operator": {
+        "type": "boolean",
+        "operation": "true",
+        "singleValue": true
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "options": {}
+   }
+  },
+  {
+   "name": "Kontakt merken",
+   "type": "n8n-nodes-base.set",
+   "typeVersion": 3.4,
+   "position": [
+    1600,
+    -200
+   ],
+   "parameters": {
+    "assignments": {
+     "assignments": [
+      {
+       "id": "5ac66919-945f-41f8-a9b4-fc2cecdf2506",
+       "name": "nummer",
+       "value": "={{ $json.nummer }}",
+       "type": "string"
+      },
+      {
+       "id": "772c9d88-0557-484f-bee6-2e52c9f3f49d",
+       "name": "erster_kontakt",
+       "value": "={{ $now.toISO() }}",
+       "type": "string"
+      },
+      {
+       "id": "404bcaec-e401-41b3-8019-3fb7443e24aa",
+       "name": "letzte_nachricht",
+       "value": "={{ $now.toISO() }}",
+       "type": "string"
+      },
+      {
+       "id": "6d4983b7-c126-4e2b-beae-9c923f016e8d",
+       "name": "quelle",
+       "value": "={{ $json.quelle }}",
+       "type": "string"
+      }
+     ]
+    },
+    "options": {}
+   }
+  },
+  {
+   "name": "Kontakt speichern",
+   "type": "n8n-nodes-base.dataTable",
+   "typeVersion": 1,
+   "position": [
+    1800,
+    -200
+   ],
+   "parameters": {
+    "resource": "row",
+    "operation": "insert",
+    "dataTableId": {
+     "__rl": true,
+     "value": "DEINE_ID",
+     "mode": "list",
+     "cachedResultName": "wa_kontakte"
+    },
+    "columns": {
+     "mappingMode": "autoMapInputData",
+     "value": {},
+     "matchingColumns": [],
+     "schema": []
+    },
+    "options": {}
+   }
+  },
+  {
+   "name": "Nachricht zurückholen",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    2000,
+    -200
+   ],
+   "parameters": {
+    "mode": "runOnceForEachItem",
+    "jsCode": "// Nach dem Speichern wieder die Gatekeeper-Daten weitergeben\nreturn { json: $('Neuer Kontakt?').item.json };"
+   }
+  },
+  {
+   "name": "Patienten-Koordinator aufrufen",
+   "type": "n8n-nodes-base.executeWorkflow",
+   "typeVersion": 1.2,
+   "position": [
+    2200,
+    -100
+   ],
+   "parameters": {
+    "source": "database",
+    "workflowId": {
+     "__rl": true,
+     "value": "DEINE_ID",
+     "mode": "id"
+    },
+    "mode": "each",
+    "options": {
+     "waitForSubWorkflow": true
+    }
+   }
+  },
+  {
+   "name": "Antwort vorbereiten",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    2400,
+    -100
+   ],
+   "parameters": {
+    "mode": "runOnceForEachItem",
+    "jsCode": "// Antwort für WhatsApp vorbereiten: feste Antwort (Begrüßung) oder KI-Antwort. [ESKALATION] = Mensch übernimmt.\nconst j = $input.item.json;\nconst an = String(j.sessionId || '').replace(/^wa-/, '');\nconst roh = j.festeAntwort ? String(j.festeAntwort) : String(j.output || '');\nconst text = roh.replace(/\\s*\\[ESKALATION\\]\\s*/g, '').trim();\nreturn { json: { aktion: 'beantwortet', an, text, eskalation: !!j.eskalation } };"
+   }
+  },
+  {
+   "name": "WhatsApp senden (Cloud API)",
+   "type": "n8n-nodes-base.whatsApp",
+   "typeVersion": 1,
+   "position": [
+    2600,
+    -100
+   ],
+   "parameters": {
+    "operation": "send",
+    "phoneNumberId": "XXXX",
+    "recipientPhoneNumber": "={{ $json.an }}",
+    "textBody": "={{ $json.text }}",
+    "additionalFields": {}
+   },
+   "onError": "continueRegularOutput",
+   "credentials": {
+    "whatsAppApi": {
+     "id": "DEINE_CREDENTIAL_ID",
+     "name": "WhatsApp Cloud API"
+    }
+   }
+  },
+  {
+   "name": "Ignoriert melden",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1600,
+    300
+   ],
+   "parameters": {
+    "mode": "runOnceForEachItem",
+    "jsCode": "// Keine KI-Antwort: Grund zurückgeben (z. B. privat_blockliste, gruppenchat_blockiert)\nconst j = $input.item.json;\nreturn { json: { aktion: 'ignoriert', grund: j.grund, nummer: j.nummer } };"
+   }
+  },
+  {
+   "name": "Antwort an Absender-System",
+   "type": "n8n-nodes-base.respondToWebhook",
+   "typeVersion": 1.1,
+   "position": [
+    2800,
+    0
+   ],
+   "parameters": {
+    "respondWith": "firstIncomingItem",
+    "options": {}
+   },
+   "onError": "continueRegularOutput"
+  },
+  {
+   "name": "Meta-Verifizierung (GET)",
+   "type": "n8n-nodes-base.webhook",
+   "typeVersion": 2.1,
+   "position": [
+    0,
+    300
+   ],
+   "parameters": {
+    "httpMethod": "GET",
+    "path": "whatsapp-eingang",
+    "responseMode": "responseNode",
+    "requireExecuteAccess": false,
+    "options": {}
+   }
+  },
+  {
+   "name": "Token prüfen",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    200,
+    300
+   ],
+   "parameters": {
+    "jsCode": "// Einmalige Webhook-Bestätigung durch Meta (Cloud API): hub.challenge nur bei richtigem verifyToken zurückgeben\nconst q = $input.first().json.query || {};\nconst token = 'XXXX';\nreturn [{ json: { antwort: q['hub.verify_token'] === token ? String(q['hub.challenge'] || '') : 'falscher Token' } }];"
+   }
+  },
+  {
+   "name": "Challenge zurückgeben",
+   "type": "n8n-nodes-base.respondToWebhook",
+   "typeVersion": 1.1,
+   "position": [
+    400,
+    300
+   ],
+   "parameters": {
+    "respondWith": "text",
+    "responseBody": "={{ $json.antwort }}",
+    "options": {}
+   }
+  },
+  {
+   "name": "Hinweis",
+   "type": "n8n-nodes-base.stickyNote",
+   "typeVersion": 1,
+   "position": [
+    0,
+    -420
+   ],
+   "parameters": {
+    "width": 700,
+    "height": 330,
+    "color": 3,
+    "content": "## WhatsApp-Gatekeeper (vor der KI)\n**Private Kontakte bekommen nie eine KI-Antwort.** Reihenfolge: Gruppenchat (@g.us) → Status → eigene Nummer → **Privat-Blockliste** (Data Table `privat_blockliste`) → Demo-Modus (Schlüsselwort / bekannter Demo-Kontakt / optional Erstkontakt).\n\n**Dauerbetrieb:** Für den vollautomatischen Kunden-Live-Betrieb (WhatsApp Cloud API) immer eine **eigene, dedizierte Geschäftsnummer** verwenden (eigene SIM/eSIM oder Klinik-Nummer). Die bestehende Nummer auf dem eigenen Gerät bleibt für manuelle Demos und private Nutzung.\n\nOffen: `[PHONE_NUMBER_ID]` + WhatsApp-Credential im Node *WhatsApp senden* (aktuell deaktiviert), `verifyToken`."
+   }
+  },
+  {
+   "name": "Von Meta?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2,
+   "position": [
+    500,
+    150
+   ],
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "loose"
+     },
+     "conditions": [
+      {
+       "id": "022529b9-dbfd-497b-9ecd-1b46a679fff1",
+       "leftValue": "={{ $json.quelle }}",
+       "rightValue": "test",
+       "operator": {
+        "type": "string",
+        "operation": "notEquals"
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "options": {}
+   }
+  },
+  {
+   "name": "Meta sofort bestätigen",
+   "type": "n8n-nodes-base.respondToWebhook",
+   "typeVersion": 1.1,
+   "position": [
+    560,
+    -150
+   ],
+   "parameters": {
+    "respondWith": "text",
+    "responseBody": "EVENT_RECEIVED",
+    "options": {}
+   }
+  },
+  {
+   "name": "KI nötig?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2,
+   "position": [
+    2100,
+    -100
+   ],
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "loose"
+     },
+     "conditions": [
+      {
+       "id": "fc891995-83cb-4432-84cd-9436725ba744",
+       "leftValue": "={{ $json.festeAntwort }}",
+       "rightValue": "",
+       "operator": {
+        "type": "string",
+        "operation": "empty",
+        "singleValue": true
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "options": {}
+   }
+  },
+  {
+   "name": "Demo beenden?",
+   "type": "n8n-nodes-base.if",
+   "typeVersion": 2,
+   "position": [
+    1400,
+    150
+   ],
+   "parameters": {
+    "conditions": {
+     "options": {
+      "caseSensitive": true,
+      "leftValue": "",
+      "typeValidation": "loose"
+     },
+     "conditions": [
+      {
+       "id": "db588d78-1f81-4599-8ae7-48d362975c78",
+       "leftValue": "={{ $json.aktion }}",
+       "rightValue": "demo_beenden",
+       "operator": {
+        "type": "string",
+        "operation": "equals"
+       }
+      }
+     ],
+     "combinator": "and"
+    },
+    "options": {}
+   }
+  },
+  {
+   "name": "Demo-Kontakt löschen",
+   "type": "n8n-nodes-base.dataTable",
+   "typeVersion": 1,
+   "position": [
+    1600,
+    100
+   ],
+   "parameters": {
+    "resource": "row",
+    "operation": "deleteRows",
+    "dataTableId": {
+     "__rl": true,
+     "value": "DEINE_ID",
+     "mode": "list",
+     "cachedResultName": "wa_kontakte"
+    },
+    "matchType": "allConditions",
+    "filters": {
+     "conditions": [
+      {
+       "keyName": "nummer",
+       "condition": "eq",
+       "keyValue": "={{ $json.nummer }}"
+      }
+     ]
+    },
+    "options": {}
+   },
+   "alwaysOutputData": true
+  },
+  {
+   "name": "Demo beendet melden",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    1800,
+    100
+   ],
+   "parameters": {
+    "jsCode": "// Bestätigung nach \"business.tr stop\"\nconst g = $('Demo beenden?').first().json;\nreturn [{ json: { aktion: 'beantwortet', an: g.nummer, text: 'Demo sona erdi. Tekrar başlatmak için: business.tr\\nDemo beendet. Neu starten mit: business.tr', eskalation: false } }];"
+   }
+  }
+ ],
+ "connections": {
+  "WhatsApp-Eingang": {
+   "main": [
+    [
+     {
+      "node": "Gatekeeper-Konfiguration",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Gatekeeper-Konfiguration": {
+   "main": [
+    [
+     {
+      "node": "Nachricht normalisieren",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Nachricht normalisieren": {
+   "main": [
+    [
+     {
+      "node": "Von Meta?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Privat-Blockliste laden": {
+   "main": [
+    [
+     {
+      "node": "Kontakte laden",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Kontakte laden": {
+   "main": [
+    [
+     {
+      "node": "Gatekeeper",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Gatekeeper": {
+   "main": [
+    [
+     {
+      "node": "Antworten?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Antworten?": {
+   "main": [
+    [
+     {
+      "node": "Neuer Kontakt?",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Demo beenden?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Neuer Kontakt?": {
+   "main": [
+    [
+     {
+      "node": "Kontakt merken",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "KI nötig?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Kontakt merken": {
+   "main": [
+    [
+     {
+      "node": "Kontakt speichern",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Kontakt speichern": {
+   "main": [
+    [
+     {
+      "node": "Nachricht zurückholen",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Nachricht zurückholen": {
+   "main": [
+    [
+     {
+      "node": "KI nötig?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Patienten-Koordinator aufrufen": {
+   "main": [
+    [
+     {
+      "node": "Antwort vorbereiten",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Antwort vorbereiten": {
+   "main": [
+    [
+     {
+      "node": "WhatsApp senden (Cloud API)",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "WhatsApp senden (Cloud API)": {
+   "main": [
+    [
+     {
+      "node": "Antwort an Absender-System",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Ignoriert melden": {
+   "main": [
+    [
+     {
+      "node": "Antwort an Absender-System",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Meta-Verifizierung (GET)": {
+   "main": [
+    [
+     {
+      "node": "Token prüfen",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Token prüfen": {
+   "main": [
+    [
+     {
+      "node": "Challenge zurückgeben",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Von Meta?": {
+   "main": [
+    [
+     {
+      "node": "Meta sofort bestätigen",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Privat-Blockliste laden",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Meta sofort bestätigen": {
+   "main": [
+    [
+     {
+      "node": "Privat-Blockliste laden",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "KI nötig?": {
+   "main": [
+    [
+     {
+      "node": "Patienten-Koordinator aufrufen",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Antwort vorbereiten",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Demo beenden?": {
+   "main": [
+    [
+     {
+      "node": "Demo-Kontakt löschen",
+      "type": "main",
+      "index": 0
+     }
+    ],
+    [
+     {
+      "node": "Ignoriert melden",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Demo-Kontakt löschen": {
+   "main": [
+    [
+     {
+      "node": "Demo beendet melden",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Demo beendet melden": {
+   "main": [
+    [
+     {
+      "node": "WhatsApp senden (Cloud API)",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "executionOrder": "v1",
+  "saveDataSuccessExecution": "none",
+  "saveDataErrorExecution": "all",
+  "saveManualExecutions": false,
+  "saveExecutionProgress": false
+ }
+}
