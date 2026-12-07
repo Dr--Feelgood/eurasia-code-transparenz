@@ -1,0 +1,143 @@
+{
+ "name": "Datenschutz – automatische Löschung",
+ "nodes": [
+  {
+   "name": "Täglich 03:17 Uhr",
+   "type": "n8n-nodes-base.scheduleTrigger",
+   "typeVersion": 1.2,
+   "position": [
+    0,
+    0
+   ],
+   "parameters": {
+    "rule": {
+     "interval": [
+      {
+       "triggerAtHour": 3,
+       "triggerAtMinute": 17
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "Kontakte laden",
+   "type": "n8n-nodes-base.dataTable",
+   "typeVersion": 1,
+   "position": [
+    220,
+    0
+   ],
+   "parameters": {
+    "resource": "row",
+    "operation": "get",
+    "dataTableId": {
+     "__rl": true,
+     "mode": "list",
+     "value": "DEINE_ID",
+     "cachedResultName": "wa_kontakte"
+    },
+    "filters": {},
+    "returnAll": true,
+    "options": {}
+   },
+   "alwaysOutputData": true
+  },
+  {
+   "name": "Älter als 30 Tage?",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    440,
+    0
+   ],
+   "parameters": {
+    "mode": "runOnceForAllItems",
+    "jsCode": "// Datenschutz: Kontakte, deren erster Kontakt länger als TAGE zurückliegt, werden gelöscht.\nconst TAGE = 30;\nconst grenze = DateTime.now().minus({ days: TAGE });\nreturn $input.all().filter(function (i) {\n  const d = DateTime.fromISO(String(i.json.erster_kontakt || ''));\n  return i.json.nummer && d.isValid && d < grenze;\n}).map(function (i) { return { json: { nummer: i.json.nummer } }; });"
+   }
+  },
+  {
+   "name": "Alte Kontakte löschen",
+   "type": "n8n-nodes-base.dataTable",
+   "typeVersion": 1,
+   "position": [
+    660,
+    0
+   ],
+   "parameters": {
+    "resource": "row",
+    "operation": "deleteRows",
+    "dataTableId": {
+     "__rl": true,
+     "mode": "list",
+     "value": "DEINE_ID",
+     "cachedResultName": "wa_kontakte"
+    },
+    "filters": {
+     "conditions": [
+      {
+       "condition": "eq",
+       "keyName": "nummer",
+       "keyValue": "={{ $json.nummer }}"
+      }
+     ]
+    },
+    "matchType": "allConditions",
+    "options": {}
+   }
+  },
+  {
+   "name": "Hinweis",
+   "type": "n8n-nodes-base.stickyNote",
+   "typeVersion": 1,
+   "position": [
+    0,
+    -220
+   ],
+   "parameters": {
+    "width": 620,
+    "height": 170,
+    "content": "## Datenschutz – automatische Löschung\nLöscht jede Nacht WhatsApp-Kontakte, deren erster Kontakt älter als 30 Tage ist (Frist im Code-Knoten änderbar).\nNachrichteninhalte werden nicht gespeichert. Erfolgreiche Ausführungen werden ohne Daten protokolliert; Fehlerprotokolle löscht n8n automatisch nach 14 Tagen.\nDie Sperrliste (RET) wird bewusst NICHT gelöscht."
+   }
+  }
+ ],
+ "connections": {
+  "Täglich 03:17 Uhr": {
+   "main": [
+    [
+     {
+      "node": "Kontakte laden",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Kontakte laden": {
+   "main": [
+    [
+     {
+      "node": "Älter als 30 Tage?",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Älter als 30 Tage?": {
+   "main": [
+    [
+     {
+      "node": "Alte Kontakte löschen",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "settings": {
+  "executionOrder": "v1",
+  "timezone": "Europe/Istanbul"
+ }
+}
